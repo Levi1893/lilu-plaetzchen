@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#3b2230">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Türchen 22 · Plätzchen</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #3b2230; overflow: hidden; overscroll-behavior: none; touch-action: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  canvas { position: fixed; left: 0; top: 0; display: block; image-rendering: pixelated; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Plätzchen backen mit Lilu und ihren Freunden"></canvas>
+<script>
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+
+// ===================== Pixel-Sprites =====================
+class Spr {
+  constructor(w, h) { this.w = w; this.h = h; this.p = new Array(w * h).fill(null); }
+  get(x, y) { return x < 0 || y < 0 || x >= this.w || y >= this.h ? null : this.p[y * this.w + x]; }
+  set(x, y, c, mask) {
+    x = Math.round(x); y = Math.round(y);
+    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
+    if (mask && !mask.includes(this.p[y * this.w + x])) return;
+    this.p[y * this.w + x] = c;
+  }
+  rect(x, y, w, h, c, mask) { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c, mask); }
+  // Ellipse, optional mit Licht oben links (hi) und Schatten unten rechts (lo)
+  ell(cx, cy, rx, ry, c, { hi, lo, mask } = {}) {
+    for (let y = Math.floor(cy - ry); y <= cy + ry; y++) for (let x = Math.floor(cx - rx); x <= cx + rx; x++) {
+      const nx = (x - cx) / rx, ny = (y - cy) / ry;
+      if (nx * nx + ny * ny > 1) continue;
+      const s = nx * 0.45 + ny * 0.8;
+      this.set(x, y, lo && s > 0.58 ? lo : hi && s < -0.6 ? hi : c, mask);
+    }
+  }
+  line(x0, y0, x1, y1, c, mask) {
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    for (let i = 0; i <= n; i++) this.set(lerp(x0, x1, i / n), lerp(y0, y1, i / n), c, mask);
+  }
+  art(x, y, rows, map) { rows.forEach((r, j) => [...r].forEach((ch, i) => { if (map[ch]) this.set(x + i, y + j, map[ch]); })); }
+  outline(c) {
+    const q = this.p.slice();
+    for (let y = 0; y < this.h; y++) for (let x = 0; x < this.w; x++)
+      if (!this.get(x, y) && (this.get(x - 1, y) || this.get(x + 1, y) || this.get(x, y - 1) || this.get(x, y + 1))) q[y * this.w + x] = c;
+    this.p = q; return this;
+  }
+  canvas() {
+    const k = document.createElement('canvas'); k.width = this.w; k.height = this.h;
+    const g = k.getContext('2d');
+    this.p.forEach((c, i) => { if (c) { g.fillStyle = c; g.fillRect(i % this.w, Math.floor(i / this.w), 1, 1); } });
+    return k;
+  }
+}
+
+const OUT = '#2f2b40';
+// Fell nach Lilus Foto: braun getigert, goldbraune Brust, dunkle Pfoten, hellgrüne Augen
+const F = { m: '#917450', h: '#b0926a', l: '#705739', s: '#35281f', b: '#d3aa6e', bl: '#b3884f', pw: '#5b4632', pd: '#c58a70', p: '#dd9478', e: '#ecd2b8', n: '#b5603f', bk: '#1d1a1c', g: '#a8d3b0', w: '#ffffff' };
+const FUR = [F.m, F.h, F.l];
+
+const cache = {};
+// Lilu sitzt von vorne, mit rundem Bauch
+const SIT_W = 124, SIT_H = 112, SIT_CX = 62, SIT_BASE = 108;
+function liluSit(f, face) {
+  const q = Math.round(f * 12), key = `s${q}${face}`;
+  if (cache[key]) return cache[key];
+  f = q / 12;
+  const s = new Spr(SIT_W, SIT_H), cx = SIT_CX, base = SIT_BASE;
+  const rx = 13 + 23 * f, ry = 15 + 12 * f, cy = base - ry - 1;
+  for (let i = 0; i <= 26; i++) {
+    const t = i / 26, tx = cx + rx * 0.7 + Math.sin(t * 2.6) * 15, ty = base - 4 - t * 24;
+    s.ell(tx, ty, 3.2, 3.2, t > 0.86 || (i % 7) > 4 ? F.s : F.m);
+  }
+  s.ell(cx, cy, rx, ry, F.m, { hi: F.h, lo: F.l });
+  for (const d of [-1, 1]) for (let k = 0; k < 4; k++) {
+    const y = cy - ry * 0.45 + k * ry * 0.33, half = rx * Math.sqrt(Math.max(0, 1 - ((y - cy) / ry) ** 2)), len = 5 + 4 * f;
+    for (let i = 0; i < len; i++) { s.set(cx + d * (half - i), y + i * 0.25, F.s, FUR); if (i < len - 2) s.set(cx + d * (half - i), y + 1 + i * 0.25, F.s, FUR); }
+  }
+  s.ell(cx, cy + ry * 0.16, rx * 0.72, ry * 0.8, F.b, { mask: [...FUR, F.s] });
+  for (let a = 0.75; a < 2.4; a += 0.02) s.set(cx + Math.cos(a) * rx * 0.66, cy + ry * 0.14 + Math.sin(a) * ry * 0.74, F.bl, [F.b]);
+  // dunkle Streifen auf der goldenen Brust und der weiße Fleck
+  for (const d of [-1, 1]) for (let k = 0; k < 4; k++) { const y = cy - ry * 0.42 + k * ry * 0.3; for (let i = 0; i < 5 + 4 * f; i++) { s.set(cx + d * (rx * 0.7 - i), y + i * 0.3, F.s, [F.b, F.bl]); } }
+  s.rect(cx + 3, cy - ry * 0.42, 3, 4, F.w, [F.b]); s.rect(cx + 2, cy - ry * 0.42 + 1, 2, 2, F.w, [F.b]);
+  // Hinterpfoten mit Ballen
+  for (const d of [-1, 1]) {
+    const fx = cx + d * (rx * 0.56 + 3);
+    s.ell(fx, base - 5, 7.5, 6, OUT); s.ell(fx, base - 5, 6.5, 5, F.pw, { hi: F.l, lo: F.s });
+    s.ell(fx, base - 4, 2.6, 1.9, F.pd); for (const k of [-4, 0, 3]) s.rect(fx + k, base - 8, 2, 1, F.pd);
+  }
+  // Vorderpfoten
+  const up = face === 'schreck';
+  for (const d of [-1, 1]) {
+    const ax = up ? cx + d * (rx * 0.9 + 4) : cx + d * rx * 0.42, ay = up ? cy - ry * 0.75 : cy - ry * 0.12;
+    if (!up) s.ell(ax, ay, 6, 4.8, OUT, { mask: [F.b, F.bl] });
+    s.ell(ax, ay, 5, 4, F.m, { hi: F.h }); s.ell(ax + (up ? 0 : -d * 1.5), ay + (up ? -1 : 0.5), 3.4, 2.8, F.pw); for (const k of [-1, 1]) s.set(ax + k + (up ? 0 : -d * 1.5), ay + (up ? -2 : 2), F.s);
+  }
+  // Kopf
+  const hx = cx, hy = Math.round(cy - ry - 5), hr = 17 + 3 * f;
+  for (const d of [-1, 1]) for (let j = 0; j < 12; j++) {
+    const w = 1 + j * 1.05, ex = hx + d * (12 + (11 - j) * 0.35);
+    s.rect(ex - w / 2, hy - 20 + j, w, 1, F.m); if (j > 3) s.rect(ex - (w - 4) / 2, hy - 20 + j, Math.max(1, w - 4), 1, F.e);
+  }
+  s.ell(hx, hy + 12, hr - 2, 5.5, '#e5343f', { lo: '#b81f30' });
+  for (let i = -3; i < 4; i++) s.rect(hx + i * 5, hy + 12, 2, 6, '#ffffff', ['#e5343f', '#b81f30']);
+  s.ell(hx, hy, hr + 1, 14, OUT, { mask: [...FUR, F.s, F.b, F.bl] }); s.ell(hx, hy, hr, 13, F.m, { hi: F.h, lo: F.l });
+  for (const [x, l] of [[-5, 5], [-1, 7], [3, 5]]) s.rect(hx + x, hy - 13, 2, l, F.s, FUR);
+  for (const d of [-1, 1]) for (const y of [0, 4]) s.line(hx + d * hr, hy + y, hx + d * (hr - 5), hy + y, F.s, FUR);
+  s.ell(hx, hy + 6, 7, 4.6, F.b);
+  for (const d of [-1, 1]) {
+    const ex = hx + d * 8;
+    s.ell(hx + d * 12, hy + 5, 2.8, 1.7, F.p);
+    if (face === 'froh') s.art(ex - 3, hy - 2, ['..xx..', '.xxxx.', 'xx..xx', 'x....x'], { x: F.bk });
+    else if (face === 'schreck') { s.ell(ex, hy - 1, 5, 5.5, F.bk); s.ell(ex, hy - 1, 4.2, 4.6, '#d6f0d9'); s.rect(ex - 1, hy - 2, 2, 3, F.bk); }
+    else if (face === 'traurig') { s.ell(ex, hy, 4, 4, F.bk); s.ell(ex, hy + 0.5, 3.2, 3, F.g); s.ell(ex, hy + 0.5, 1.6, 2.6, F.bk); s.rect(ex - 2, hy - 2, 2, 2, F.w); s.line(ex - d * 3, hy - 6, ex + d * 3, hy - 4, F.s); s.rect(ex + d, hy + 4, 2, 3, '#7fc9ff'); }
+    else { s.ell(ex, hy - 1, 4.4, 4.6, F.bk); s.ell(ex, hy - 0.5, 3.5, 3.7, F.g, { lo: '#7fb08c' }); s.ell(ex, hy - 0.5, 1.5, 3.2, F.bk); s.rect(ex - 2, hy - 3, 2, 2, F.w); }
+  }
+  s.rect(hx - 4, hy + 9, 9, 2, F.w, [F.b]);
+  s.rect(hx - 2, hy + 2, 5, 1, F.n); s.rect(hx - 1, hy + 3, 3, 1, F.n); s.set(hx, hy + 4, F.n);
+  if (face === 'schreck') s.ell(hx, hy + 8, 2.4, 2.6, '#8d3350');
+  else if (face === 'traurig') s.art(hx - 2, hy + 7, ['.xxx.', 'x...x'], { x: F.s });
+  else s.art(hx - 4, hy + 5, ['....x....', 'x...x...x', '.xxx.xxx.'], { x: F.s });
+  for (let j = 0; j < 17; j++) { const w = 23 - j * 1.15; s.rect(hx - 11 + j * 0.75 + (j > 10 ? (j - 10) * 0.9 : 0), hy - 14 - j, w, 1, '#e5343f'); s.rect(hx - 11 + j * 0.75 + (j > 10 ? (j - 10) * 0.9 : 0) + w - 3, hy - 14 - j, 3, 1, '#b81f30'); }
+  s.ell(hx, hy - 12, 14, 3.2, '#ffffff', { lo: '#d5e2f3' }); s.ell(hx + 13, hy - 30, 3.6, 3.6, '#ffffff', { lo: '#d5e2f3' });
+  s.outline(OUT);
+  for (const d of [-1, 1]) for (const k of [0, 1]) s.line(hx + d * (hr - 2), hy + 5 + k * 3, hx + d * (hr + 6), hy + 4 + k * 5, OUT);
+  return cache[key] = s.canvas();
+}
+
+// ---------- Sportsachen ----------
+function dumbbell(c, h, l, w) {
+  const s = new Spr(w + 2, 12);
+  s.rect(5, 5, w - 8, 3, '#c9ced9'); s.rect(5, 7, w - 8, 1, '#8b91a3');
+  for (const x of [1, w - 6]) { s.rect(x, 2, 7, 9, c); s.rect(x + 1, 1, 5, 1, h); s.rect(x, 2, 2, 8, h); s.rect(x + 5, 3, 2, 8, l); s.rect(x + 1, 10, 5, 1, l); }
+  return s.outline(OUT).canvas();
+}
+function kettlebell(c, h, l) {
+  const s = new Spr(18, 20);
+  s.ell(8.5, 5.5, 5.4, 4.8, '#4b4f63'); s.ell(8.5, 6, 2.8, 2.8, null); s.p = s.p.map(v => v || null);
+  s.ell(8.5, 12.5, 7, 6.2, c, { hi: h, lo: l }); s.rect(4, 18, 9, 1, l); s.ell(8.5, 12.5, 3, 3, '#fff6e0');
+  s.rect(8, 11, 1, 4, OUT); s.rect(7, 12, 1, 1, OUT);
+  return s.outline(OUT).canvas();
+}
+function barbell() {
+  const s = new Spr(30, 22);
+  s.rect(0, 10, 30, 2, '#d7dbe5'); s.rect(1, 11, 28, 1, '#8b91a3');
+  for (const x of [4, 21]) { s.rect(x, 1, 5, 20, '#e8476a'); s.rect(x, 1, 2, 20, '#ff8ba3'); s.rect(x + 4, 2, 1, 19, '#a92a4b'); }
+  for (const x of [9, 18]) { s.rect(x, 4, 3, 14, '#ffc83d'); s.rect(x + 2, 4, 1, 14, '#c98a12'); }
+  return s.outline(OUT).canvas();
+}
+function plates() {
+  const s = new Spr(24, 24);
+  [['#4aa8ff', '#9ad2ff', '#2a6fc0', 1], ['#ffc83d', '#ffe89a', '#c98a12', 2], ['#5fcf7a', '#a8efb5', '#2f9550', 3], ['#e8476a', '#ff8ba3', '#a92a4b', 5]].forEach(([c, h, l, i], k) => {
+    const y = 18 - k * 5; s.rect(i, y, 24 - i * 2, 5, c); s.rect(i, y, 24 - i * 2, 1, h); s.rect(i, y + 4, 24 - i * 2, 1, l); s.rect(i + 2, y + 2, 4, 1, h);
+  });
+  s.rect(11, 0, 2, 3, '#d7dbe5');
+  return s.outline(OUT).canvas();
+}
+function ball(fr) {
+  const s = new Spr(20, 20), a = -fr / 4 * Math.PI;
+  s.ell(9.5, 9.5, 8, 8, '#ff8f3f', { hi: '#ffb877', lo: '#d0611c' });
+  for (let i = -8; i <= 8; i++) { s.set(9.5 + Math.cos(a) * i, 9.5 + Math.sin(a) * i, '#7a3413', ['#ff8f3f', '#ffb877', '#d0611c']); s.set(9.5 - Math.sin(a) * i, 9.5 + Math.cos(a) * i, '#7a3413', ['#ff8f3f', '#ffb877', '#d0611c']); }
+  return s.outline(OUT).canvas();
+}
+function bag() {
+  const s = new Spr(22, 48);
+  s.line(10, 0, 4, 7, '#8b91a3'); s.line(11, 0, 17, 7, '#8b91a3');
+  s.rect(3, 7, 16, 37, '#e8476a'); s.rect(4, 44, 14, 2, '#a92a4b'); s.rect(4, 7, 3, 37, '#ff8ba3'); s.rect(16, 7, 3, 37, '#a92a4b');
+  s.rect(3, 13, 16, 4, '#fff6e0'); s.rect(3, 37, 16, 3, '#fff6e0');
+  s.art(7, 22, ['x.....x', '.x...x.', '..x.x..', '.x...x.', 'x.....x'], { x: '#7c1d38' });
+  return s.outline(OUT).canvas();
+}
+function gift() {
+  const s = new Spr(18, 17);
+  s.rect(2, 6, 14, 10, '#2fae6b'); s.rect(1, 5, 16, 4, '#49cf86'); s.rect(2, 9, 14, 1, '#1f7f4c'); s.rect(13, 10, 3, 6, '#1f7f4c');
+  s.rect(7, 5, 4, 11, '#ffd23f'); s.rect(10, 5, 1, 11, '#d99a12'); s.ell(5.5, 3, 3, 1.9, '#ffd23f'); s.ell(11.5, 3, 3, 1.9, '#ffd23f'); s.rect(5, 3, 2, 1, '#d99a12'); s.rect(11, 3, 2, 1, '#d99a12'); s.rect(8, 3, 2, 3, '#fff0a8');
+  return s.outline(OUT).canvas();
+}
+function snowman() {
+  const s = new Spr(22, 25), w = { hi: '#ffffff', lo: '#bcd0ec' };
+  s.line(3, 14, 0, 11, '#8a5a3c'); s.line(18, 14, 21, 11, '#8a5a3c');
+  s.ell(10.5, 17.5, 7, 6, '#eef5ff', w); s.ell(10.5, 9, 5, 4.6, '#eef5ff', w);
+  s.rect(6, 3, 10, 2, '#3a3552'); s.rect(7, 0, 8, 4, '#3a3552'); s.rect(7, 2, 8, 1, '#e5343f');
+  s.rect(8, 8, 1, 2, OUT); s.rect(12, 8, 1, 2, OUT); s.rect(10, 10, 4, 1, '#ff8f3f'); s.rect(6, 12, 10, 2, '#38a0e8'); s.rect(6, 14, 2, 4, '#38a0e8'); s.rect(11, 16, 1, 1, OUT); s.rect(11, 19, 1, 1, OUT);
+  return s.outline(OUT).canvas();
+}
+function ice() {
+  const s = new Spr(22, 12);
+  s.rect(2, 2, 18, 9, '#8fd4f5'); s.rect(1, 4, 20, 7, '#8fd4f5'); s.rect(2, 1, 17, 2, '#ffffff'); s.rect(1, 9, 20, 2, '#5aa7dc');
+  s.line(5, 8, 9, 4, '#d9f3ff'); s.line(6, 8, 10, 4, '#d9f3ff'); s.line(14, 8, 16, 6, '#d9f3ff');
+  return s.outline(OUT).canvas();
+}
+function ball(fr) {
+  const s = new Spr(20, 20), a = fr / 4 * TAU;
+  s.ell(9.5, 9.5, 8, 8, '#eaf3ff', { hi: '#ffffff', lo: '#b5cbea' });
+  for (const [r, o] of [[5, 0], [4, 2.2], [5, 4.1], [1, 1]]) s.rect(9.5 + Math.cos(a + o) * r, 9.5 + Math.sin(a + o) * r, 2, 1, '#9db8de');
+  return s.outline(OUT).canvas();
+}
+const IMG = { gift: gift(), snow: snowman(), ice: ice(), ball: [0, 1, 2, 3].map(ball) };
+// ===================== Pixelschrift =====================
+const GL = {};
+(`A010101111101101 B110101110101110 C011100100100011 D110101101101110 E111100110100111 F111100110100100 G011100101101011 H101101111101101 I111010010010111 J001001001101010 K101101110101101 L100100100100111 O111101101101111 P110101110100100 R110101110101101 S011100010001110 T111010010010010 U101101101101111 V101101101101010 X101101010101101 Y101101010010010 Z111001010100111 ` +
+ `0111101101101111 1010110010010111 2110001010100111 3110001010001110 4101101111001001 5111100110001110 6011100111101111 7111001010010010 8111101111101111 9111101111001110 !010010010000010 ?110001010000010 .000000000000010 -000000111000000 +000010111010000 :000010000010000 =000111000111000 /001001010100100 Ä101000111111101 Ö101000111101111 Ü101000101101111`)
+  .split(' ').forEach(e => { const b = e.slice(1); GL[e[0]] = [0, 1, 2, 3, 4].map(i => b.slice(i * 3, i * 3 + 3)); });
+Object.assign(GL, { M: ['10001', '11011', '10101', '10001', '10001'], W: ['10001', '10001', '10101', '11011', '10001'], N: ['1001', '1101', '1011', '1001', '1001'], Q: ['1110', '1010', '1010', '1110', '0011'], '%': ['10001', '00010', '00100', '01000', '10001'], ' ': ['00', '00', '00', '00', '00'], ',': ['00', '00', '00', '01', '10'] });
+const textW = (t, s) => [...t].reduce((w, ch) => w + ((GL[ch] || GL[' '])[0].length + 1) * s, -s);
+function text(t, x, y, s, c, { align = 'c', shadow = OUT, g = ctx } = {}) {
+  t = t.toUpperCase(); x = Math.round(align === 'c' ? x - textW(t, s) / 2 : align === 'r' ? x - textW(t, s) : x); y = Math.round(y);
+  const pass = (ox, oy, col) => { g.fillStyle = col; let px = x + ox; for (const ch of t) { const m = GL[ch] || GL[' ']; m.forEach((r, j) => { for (let i = 0; i < r.length; i++) if (r[i] === '1') g.fillRect(px + i * s, y + oy + j * s, s, s); }); px += (m[0].length + 1) * s; } };
+  if (shadow) for (const [a, b] of [[-1, 0], [1, 0], [0, -1], [0, 1], [1, 1], [-1, 1], [1, -1], [-1, -1], [0, 2], [1, 2], [-1, 2]]) pass(a, b, shadow);
+  pass(0, 0, c);
+}
+
+// ===================== Freunde =====================
+const SL_W = 48, SL_H = 58, SL_CX = 24, SL_BASE = 54;
+function gegner(wer, sled) {
+  const s = new Spr(SL_W, SL_H), cx = SL_CX, b = SL_BASE;
+  if (sled) { const [a, h, l] = wer ? ['#e58a2f', '#ffc06a', '#a85c17'] : ['#3f7fd0', '#7db4f2', '#27539a']; for (const d of [-1, 1]) { s.rect(cx + d * 9 - 1, b - 7, 3, 8, a); s.rect(cx + d * 9 - 1, b - 1, 3, 2, '#e7edf7'); } s.rect(cx - 12, b - 8, 25, 4, a); s.rect(cx - 12, b - 8, 25, 1, h); s.rect(cx - 12, b - 5, 25, 1, l); }
+  const y = sled ? b - 6 : b;
+  if (!wer) {
+    const B = '#8a4a20', BH = '#b0662f', BL = '#64330f', M = '#e2ad78', H = '#f6d2a2', L = '#bd8450', cy = y - 15;
+    // Ohren und Ärmchen, dunkelbraun und zottelig
+    for (const d of [-1, 1]) { s.ell(cx + d * 10, cy - 11, 5, 4, B, { hi: BH, lo: BL }); s.set(cx + d * 14, cy - 15, B); s.set(cx + d * 9, cy - 16, BH); s.ell(cx + d * 15.5, cy + 1, 3.4, 2.8, B, { hi: BH, lo: BL }); s.set(cx + d * 19, cy - 1, B); s.set(cx + d * 19, cy + 3, BL); }
+    // kugelrunder Körper mit Zottelfell
+    s.ell(cx, cy, 14.5, 13, M, { hi: H, lo: L });
+    for (let i = 0; i < 30; i++) { const a = i / 30 * TAU, r = i % 2 ? 1.07 : 1.0; s.rect(cx + Math.cos(a) * 14.5 * r, cy + Math.sin(a) * 13 * r, 1, 2, i > 2 && i < 13 ? L : i % 3 ? M : H); }
+    for (let i = 0; i < 46; i++) { const a = i * 2.4, r = Math.sqrt(i / 46) * 0.95, x = cx + Math.cos(a) * 14 * r, yy = cy + Math.sin(a) * 12.5 * r; s.set(x, yy, i % 2 ? H : L, [M]); s.set(x + (i % 3 ? 1 : -1), yy + 1, i % 2 ? H : L, [M]); }
+    for (const d of [-1, 1]) { s.ell(cx + d * 6, y - 2, 4.6, 2.8, B, { hi: BH, lo: BL }); s.set(cx + d * 10, y, BL); s.set(cx + d * 4, y + 1, BL); }
+    // Schnauze, große Nase, Lächeln
+    s.ell(cx, cy + 5, 8, 5.4, '#f3e6dc', { lo: '#dcc6ba' }); s.ell(cx, cy + 2.5, 3, 2.1, '#7a3d20', { hi: '#9c5733' });
+    s.rect(cx, cy + 5, 1, 3, F.bk); s.rect(cx - 3, cy + 8, 7, 1, F.bk); for (const d of [-1, 1]) { s.set(cx + d * 4, cy + 7, F.bk); s.set(cx + d * 5, cy + 6, F.bk); s.set(cx + d * 5, cy + 5, F.bk); }
+    // riesige schwarze Augen mit Goldglitzer
+    for (const d of [-1, 1]) { const ex = cx + d * 5; s.ell(ex, cy - 4, 4, 4, '#e0a92a', { hi: '#ffe27a', lo: '#a87412' }); s.ell(ex, cy - 4, 2.7, 2.8, F.bk); s.rect(ex - 1, cy - 6, 1, 2, '#ffffff'); s.set(ex + d * 3, cy - 2, '#fff0a8'); }
+  } else {
+    const M = '#5cbf4a', H = '#95e070', L = '#358a35', BB = '#dcf3a8';
+    for (const d of [-1, 1]) { s.ell(cx + d * 8, y - 4, 4.4, 4, M, { hi: H, lo: L }); s.rect(cx + d * 9 - 3, y - 1, 7, 2, L); for (const k of [-3, 0, 3]) s.set(cx + d * 9 + k, y, H); }
+    s.ell(cx, y - 7, 7.5, 7, M, { hi: H, lo: L }); s.ell(cx, y - 6, 5, 5.4, BB);
+    for (const d of [-1, 1]) { s.line(cx + d * 6, y - 8, cx + d * 4, y - 2, L); s.rect(cx + d * 4 - 1, y - 2, 3, 2, M); }
+    // breiter Kopf, Glubschaugen oben drauf
+    for (const d of [-1, 1]) s.ell(cx + d * 6, y - 22, 4.2, 4.2, M, { hi: H });
+    s.ell(cx, y - 16, 11, 6.6, M, { hi: H, lo: L }); s.ell(cx, y - 13.5, 7.5, 2.8, BB);
+    for (const d of [-1, 1]) { s.ell(cx + d * 6, y - 22, 2.9, 2.9, '#ffffff'); s.rect(cx + d * 6 - 1, y - 23, 2, 3, F.bk); s.set(cx + d * 6 - 1, y - 23, '#ffffff'); s.rect(cx + d * 8 - 1, y - 15, 2, 1, '#ff9a9a'); s.set(cx + d * 1, y - 18, L); }
+    s.rect(cx - 5, y - 14, 11, 1, '#2c5f2c'); s.set(cx - 6, y - 15, '#2c5f2c'); s.set(cx + 6, y - 15, '#2c5f2c'); s.rect(cx - 1, y - 13, 3, 2, '#ff6f86');
+    s.rect(cx - 7, y - 10, 15, 3, '#ff5da0'); s.rect(cx + 3, y - 8, 3, 5, '#ff5da0'); s.rect(cx + 3, y - 4, 3, 1, '#ffffff');
+  }
+  return s.outline(OUT).canvas();
+}
+function sprite(img, cx, base, sx, sy, ox, oy) { const w = Math.round(img.width * sx), h = Math.round(img.height * sy); ctx.drawImage(img, Math.round(cx - ox * sx), Math.round(base - oy * sy), w, h); }
+const BILD = [gegner(0, false), gegner(1, false)];
+
+// ===================== Türchen 22: Plätzchen =====================
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => v / 16);
+const by = (x, y) => BAYER[(y & 3) * 4 + (x & 3)];
+const hex = c => { const n = parseInt(c.slice(1), 16); return [n >> 16, n >> 8 & 255, n & 255]; };
+const mk = (w, h, fn) => { const k = document.createElement('canvas'); k.width = w; k.height = h; if (fn) fn(k.getContext('2d')); return k; };
+let seed = 1; const rnd = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const rr = (a, b) => a + rnd() * (b - a), ri = (a, b) => Math.floor(rr(a, b + 1)), zuf = (a, b) => a + Math.random() * (b - a);
+const weich = k => { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); };
+const hash = (x, y) => { let h = Math.imul(x + 11, 374761393) + Math.imul(y + 7, 668265263); h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; };
+const mix = (a, b, t) => [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t);
+const GERAET = matchMedia('(pointer: coarse)').matches, ANZAHL = 4, D = 96, R0 = 45;
+function schimmer(r, rgb, kraft) { return mk(r * 2, r * 2, g => { for (let y = 0; y < r * 2; y++) for (let x = 0; x < r * 2; x++) { const q = Math.max(0, 1 - Math.hypot(x - r + 0.5, y - r + 0.5) / r) ** 2 * kraft, s = Math.floor(q * 12 + by(x, y)) / 12; if (s > 0) { g.fillStyle = `rgba(${rgb},${Math.min(1, s)})`; g.fillRect(x, y, 1, 1); } } }); }
+const GLUT = schimmer(60, '255,150,70', 0.6), GLUTK = schimmer(9, '255,170,90', 0.55);
+const R = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+
+// ---------- Ausstechformen ----------
+const inPoly = (P, x, y) => { let d = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [ax, ay] = P[i], [bx, bY] = P[j]; if (ay > y !== bY > y && x < (bx - ax) * (y - ay) / (bY - ay) + ax) d = !d; } return d; };
+const kreis = (x, y, cx, cy, r, ry = r) => ((x - cx) / r) ** 2 + ((y - cy) / ry) ** 2 <= 1;
+const kapsel = (x, y, ax, ay, bx, bY, r) => { const t = clamp(((x - ax) * (bx - ax) + (y - ay) * (bY - ay)) / ((bx - ax) ** 2 + (bY - ay) ** 2), 0, 1); return Math.hypot(x - ax - t * (bx - ax), y - ay - t * (bY - ay)) <= r; };
+const STERN = Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.55 : 1.04; return [Math.cos(a) * r, Math.sin(a) * r + 0.06]; });
+const TANNE = [[0, -1], [0.44, -0.42], [0.25, -0.42], [0.66, 0.1], [0.4, 0.1], [0.86, 0.68], [0.19, 0.68], [0.19, 0.98], [-0.19, 0.98], [-0.19, 0.68], [-0.86, 0.68], [-0.4, 0.1], [-0.66, 0.1], [-0.25, -0.42], [-0.44, -0.42]];
+const FORMEN = {
+  stern: (x, y) => inPoly(STERN, x, y),
+  herz: (x, y) => { const u = x * 1.18, v = -y * 1.16 + 0.12; return (u * u + v * v - 1) ** 3 - u * u * v ** 3 <= 0; },
+  tanne: (x, y) => inPoly(TANNE, x, y),
+  katze: (x, y) => kreis(x, y, 0, 0.18, 0.86, 0.74) || inPoly([[-0.84, 0.05], [-0.74, -0.92], [-0.16, -0.46]], x, y) || inPoly([[0.84, 0.05], [0.74, -0.92], [0.16, -0.46]], x, y),
+  mond: (x, y) => kreis(x, y, 0.06, 0, 0.94) && !kreis(x, y, 0.52, -0.16, 0.76),
+  mann: (x, y) => kreis(x, y, 0, -0.62, 0.36) || kapsel(x, y, 0, -0.2, 0, 0.25, 0.33) || kapsel(x, y, -0.62, -0.14, 0.62, -0.14, 0.19) || kapsel(x, y, -0.12, 0.3, -0.36, 0.78, 0.21) || kapsel(x, y, 0.12, 0.3, 0.36, 0.78, 0.21)
+};
+const NAMEN = Object.keys(FORMEN), MASKE = {};
+for (const n of NAMEN) { const m = new Uint8Array(D * D), f = FORMEN[n], an = (x, y) => f((x + 0.5 - D / 2) / R0, (y + 0.5 - D / 2) / R0);
+  for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) if (an(x, y)) m[y * D + x] = !an(x - 1, y) || !an(x + 1, y) || !an(x, y - 1) || !an(x, y + 1) ? 4 : !an(x - 3, y - 3) || !an(x, y - 3) ? 2 : !an(x + 3, y + 3) || !an(x, y + 4) ? 3 : 1; MASKE[n] = m; }
+const GUSS = ['#fdf6ee', '#ff9cc4', '#e23b4e', '#4cae6a', '#5a9fe0', '#6b3d28'].map(hex), STREU = ['#ff5f7e', '#ffd23f', '#5fc8ff', '#7fe08a', '#ffffff', '#c58aff'];
+const ROH = hex('#f4dfb4'), GOLD = hex('#e3a352');
+function neuerKeks(form, x, y) { const k = { form, x, y, bak: 0, guss: new Uint8Array(D * D), streu: [], biss: [], bild: mk(D, D), druck: 0 }; maleKeks(k); return k; }
+function maleKeks(k) {
+  const g = k.bild.getContext('2d'), im = g.createImageData(D, D), d = im.data, M = MASKE[k.form], b = clamp(k.bak, 0, 1.25), grund = mix(ROH, GOLD, Math.min(1, b)), G = k.guss;
+  const an = (x, y) => x >= 0 && y >= 0 && x < D && y < D && G[y * D + x];
+  for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) { const m = M[y * D + x]; if (!m) continue;
+    let nah = 9; for (const q of k.biss) { const w = Math.atan2(y - q.y, x - q.x), e = Math.hypot(x - q.x, y - q.y) - q.r - Math.sin(w * 7) * 1.3; if (e < nah) nah = e; } if (nah < 0) continue;
+    const h = hash(x >> 1, y >> 1); let c;
+    if (nah < 2.5) c = mix([250, 222, 165], grund, 0.25).map(v => v * (0.9 + h * 0.14));
+    else { let f = 1 + (h - 0.5) * 0.07; if (m === 2) f *= 1.09; if (m === 3) f *= 0.87; if (m === 4) f *= lerp(0.84, 0.6, Math.min(1, b)); if (b > 0.3 && (m === 3 || m === 2) && by(x, y) < b * 0.35) f *= 0.93; if (h > 0.965) f *= 0.8; if (b > 1) f *= 1 - (b - 1) * 0.5; c = grund.map(v => v * f);
+      const s = G[y * D + x]; if (s) { const e = GUSS[s - 1]; c = !an(x + 1, y + 1) || !an(x, y + 1) ? e.map(v => v * 0.74) : !an(x - 1, y - 1) || !an(x, y - 1) ? mix(e, [255, 255, 255], 0.42) : (!an(x - 3, y - 3) && an(x - 2, y - 2) && h > 0.3) ? mix(e, [255, 255, 255], 0.72) : e.map(v => v * (0.98 + h * 0.03)); }
+      else if (an(x - 1, y - 1)) c = c.map(v => v * 0.8); }
+    const i = (y * D + x) * 4; d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255; }
+  for (const s of k.streu) { const c = hex(STREU[s.c]), P = s.r === 0 ? [[0, 0], [1, 0], [2, 0]] : s.r === 1 ? [[0, 0], [0, 1], [0, 2]] : s.r === 2 ? [[0, 0], [1, 1], [2, 2]] : [[0, 0], [1, 0], [0, 1], [1, 1]]; for (const [a, e] of P) { const i = ((s.y + e) * D + s.x + a) * 4; if (d[i + 3]) { d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; } const j = i + D * 4; if (d[j + 3] && e === P[P.length - 1][1]) { d[j] *= 0.78; d[j + 1] *= 0.78; d[j + 2] *= 0.78; } } }
+  g.putImageData(im, 0, 0);
+}
+function zeigeKeks(k, x, y, s, schatten = 3) { const a = Math.round(x - s / 2), b = Math.round(y - s / 2); if (!k.sch) k.sch = mk(D, D, g => { g.fillStyle = 'rgb(48,22,16)'; const M = MASKE[k.form]; for (let i = 0; i < D * D; i++) if (M[i]) g.fillRect(i % D, i / D | 0, 1, 1); });
+  ctx.imageSmoothingEnabled = s !== D; ctx.imageSmoothingQuality = 'high'; if (schatten && !k.biss.length) { ctx.globalAlpha = 0.28; ctx.drawImage(k.sch, a + schatten * 0.6, b + schatten, s, s); ctx.globalAlpha = 1; } ctx.drawImage(k.bild, a, b, s, s); ctx.imageSmoothingEnabled = false; }
+// Blechform aus Metall
+const BLECH = {}; for (const n of NAMEN) BLECH[n] = mk(D, D, g => { const M = MASKE[n], hat = (x, y) => x >= 0 && y >= 0 && x < D && y < D && M[y * D + x]; for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) { if (!hat(x, y)) continue; let t = 9; for (let r = 1; r < 6 && t === 9; r++) if (!hat(x - r, y) || !hat(x + r, y) || !hat(x, y - r) || !hat(x, y + r)) t = r; if (t > 5) { g.fillStyle = 'rgba(255,240,215,.16)'; } else g.fillStyle = t <= 1 ? '#6f7690' : x + y < D * 0.8 ? (t < 4 ? '#ffffff' : '#c6cede') : t < 4 ? '#c0c8da' : '#8d95ae'; g.fillRect(x, y, 1, 1); } });
+
+// ===================== Küche =====================
+let VW, VH, K, HOCH, TY, MX, MY, RX, RY, WAND, TISCH, OFEN, FEN, LICHT = [], flocken = [];
+let scene = 'start', sceneT = 0, time = 0, kekse = [], p = 0, holz = null, dreh = 0, zieht = null, finger = null, werkzeug = 1, nr = 0, wechsel = 0, partikel = [], herzen = [], ofenY = 1, fertigT = 0, gebacken = false, hops = [0, 0, 0], naechsterBiss = 0, gegessen = false, malT = 0, hinweisT = 0, restWeg = 0, dirty = false;
+function baueKueche() {
+  seed = 2222; LICHT = []; const W = VW, fw = HOCH ? 76 : 92, fh = Math.round(TY * 0.66), fx = Math.round(W / 2 - fw / 2), fy = Math.round(TY * 0.17);
+  FEN = { x: fx, y: fy, w: fw, h: fh }; flocken = Array.from({ length: 40 }, () => ({ x: Math.random(), y: Math.random(), v: zuf(0.05, 0.13), p: Math.random() * TAU }));
+  WAND = mk(W, TY + 4, g => {
+    const Q = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+    const F1 = ['#3b2230', '#4d2b36', '#64383c', '#7d4840', '#975b47', '#b07150', '#c5875c'];
+    for (let y = 0; y < TY + 4; y++) for (let x = 0; x < W; x++) { const q = clamp(1.12 - Math.hypot((x - W / 2) / (W * 0.62), (y - TY * 0.72) / (TY * 0.95)), 0, 0.999) * 6, i = Math.floor(q); Q(x, y, 1, 1, F1[q - i > by(x, y) ? i + 1 : i]); }
+    // zartes Tapetenmuster
+    for (let y = 6; y < TY; y += 12) for (let x = (y / 12 | 0) % 2 * 8 + 4; x < W; x += 16) { g.fillStyle = 'rgba(255,210,160,.13)'; g.fillRect(x, y - 1, 1, 3); g.fillRect(x - 1, y, 3, 1); }
+    // Fenster: Winternacht
+    const H1 = ['#0e1538', '#162049', '#22305f', '#354378', '#50568c', '#75699b'];
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) { const q = y / fh * 5, i = Math.floor(q); Q(fx + x, fy + y, 1, 1, H1[Math.min(5, q - i > by(x, y) ? i + 1 : i)]); }
+    for (let i = 0; i < 26; i++) Q(fx + ri(1, fw - 2), fy + ri(1, fh * 0.5), 1, 1, rnd() > 0.6 ? '#ffffff' : '#93a0da');
+    for (let y = -6; y <= 6; y++) for (let x = -6; x <= 6; x++) if (x * x + y * y <= 36) Q(fx + fw * 0.76 + x, fy + fh * 0.24 + y, 1, 1, (x + 2) ** 2 + (y + 1) ** 2 < 3 ? '#e4d8bc' : '#fdf3d6');
+    for (let x = 0; x < fw; x++) { const a = fh * 0.62 + Math.sin(x * 0.07) * 4, b = fh * 0.78 + Math.sin(x * 0.05 + 2) * 4; Q(fx + x, fy + a, 1, fh - a, '#6573ae'); Q(fx + x, fy + a, 1, 1, '#a4b1e0'); Q(fx + x, fy + b, 1, fh - b, '#aab8e4'); Q(fx + x, fy + b, 1, 1, '#dbe5fc'); }
+    for (const [o, s] of [[0.13, 20], [0.3, 14], [0.9, 17]]) for (let j = 0; j < s; j++) { const w = Math.round(j / s * s * 0.3) + 1, x = fx + fw * o, y = fy + fh * 0.8 - s + j; for (let i = -w; i <= w; i++) if (x + i > fx && x + i < fx + fw) Q(x + i, y, 1, 1, j % 5 < 2 && i < w * 0.4 ? '#dbe5fc' : '#24365e'); }
+    // Rahmen, Fensterkreuz, Sims mit Schnee
+    const H2 = '#8a5a3c', H3 = '#b98258', H4 = '#613b2a';
+    Q(fx - 5, fy - 5, fw + 10, 5, H2); Q(fx - 5, fy + fh, fw + 10, 5, H2); Q(fx - 5, fy, 5, fh, H2); Q(fx + fw, fy, 5, fh, H2); Q(fx - 5, fy - 5, fw + 10, 1, H3); Q(fx - 5, fy - 5, 1, fh + 10, H3); Q(fx - 1, fy - 1, fw + 2, 1, H4); Q(fx + fw + 4, fy - 5, 1, fh + 10, H4);
+    Q(fx + fw / 2 - 1, fy, 3, fh, H2); Q(fx + fw / 2 - 1, fy, 1, fh, H3); Q(fx, fy + fh * 0.45, fw, 3, H2); Q(fx, fy + fh * 0.45, fw, 1, H3);
+    for (const [cx, cy] of [[fx, fy + fh], [fx + fw, fy + fh], [fx + fw / 2, fy + fh * 0.45]]) for (let y = -8; y <= 0; y++) for (let x = -12; x <= 12; x++) { const X = cx + x, Y = cy + y - 1; if (X >= fx && X < fx + fw && Math.hypot(x / 12, y / 7) < 1 - by(X | 0, Y | 0) * 0.5) Q(X, Y, 1, 1, '#eaf1ff'); }
+    // karierte Vorhänge
+    for (const d of [-1, 1]) for (let y = -8; y < fh + 1; y++) { const t = (y + 8) / (fh + 9), w = Math.round(17 - Math.sin(t * Math.PI * 0.95) * 7 + (t > 0.62 ? (t - 0.62) * 12 : 0)); for (let i = 0; i < w; i++) { const x = d < 0 ? fx - 9 + i : fx + fw + 8 - i, fal = Math.sin(i * 1.1 + t * 2), q = ((i >> 2) + (y + 8 >> 2)) % 2; Q(x, fy + y, 1, 1, Math.abs(t - 0.62) < 0.025 ? '#f0c04a' : fal < -0.5 ? '#8e2432' : q ? '#c93a46' : '#e25a5e'); } }
+    Q(fx - 14, fy - 11, fw + 28, 3, '#6b4030'); Q(fx - 14, fy - 11, fw + 28, 1, '#a87450'); for (const x of [fx - 17, fx + fw + 13]) { Q(x, fy - 12, 4, 5, '#d8a83e'); Q(x, fy - 12, 2, 2, '#ffe28a'); }
+    // Regale mit Gläsern, Tassen und Zimt
+    const glas = (x, b, w, h, c, d2) => { Q(x, b - h, w, h, OUT); Q(x + 1, b - h + 1, w - 2, h - 2, c); Q(x + 1, b - h + 1, w - 2, 3, '#e8dccb'); Q(x + 1, b - h * 0.62, 1, h * 0.5, '#ffffff'); for (let i = 0; i < 8; i++) Q(x + 2 + hash(i, w) * (w - 4), b - 3 - hash(i, h) * (h - 9), 1, 1, d2); Q(x, b - h - 2, w, 3, '#b5533c'); Q(x + 1, b - h - 2, w - 2, 1, '#e0806a'); };
+    const rb = HOCH ? fx - 20 : fx - 26;
+    if (rb > 16) { const ry = Math.round(TY * 0.44); for (const [x0, w] of [[0, rb], [fx + fw + (HOCH ? 20 : 26), W]]) { const ww = Math.min(w, W - x0); Q(x0, ry, ww, 4, '#6b4030'); Q(x0, ry, ww, 1, '#b07a52'); Q(x0, ry + 4, ww, 1, 'rgba(40,16,20,.4)'); let x = x0 + 3, n = x0 ? 3 : 0; while (x + 11 < x0 + ww) { const a = [[11, 15, '#e9c98c', '#fff0c8'], [10, 12, '#a65a38', '#d98a58'], [11, 17, '#f0e4d8', '#e23b4e'], [10, 13, '#c9546a', '#ff9cc4']][n++ % 4]; glas(x, ry, a[0], a[1], a[2], a[3]); x += a[0] + 4; } } }
+    // Sternengirlande unter der Decke: nur die Schnur, die Lichter leben
+    let px = 0; for (let x = 0; x < W; x++) { const y = 3 + Math.abs(Math.sin(x / W * Math.PI * 3)) * 7; Q(x, y, 1, 1, '#2f3a2c'); if (x - px > 9) { px = x; LICHT.push([x, Math.round(y) + 2, LICHT.length]); } }
+  });
+  TISCH = mk(W, VH - TY + 6, g => {
+    const h = VH - TY + 6, F2 = ['#7a4a30', '#8a5637', '#9a633f', '#ab7148', '#bb8052', '#ca905f'], bh = HOCH ? 34 : 27;
+    for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) { const pl = Math.floor(y / bh), m = Math.sin(x * 0.045 + pl * 2.4 + Math.sin(y * 0.5 + x * 0.018) * 1.4) * 0.5 + Math.sin((y + Math.sin(x * 0.03 + pl) * 4) * 1.25) * 0.42, q = clamp(4.35 - Math.hypot((x - W / 2) / (W * 0.62), (y - h * 0.42) / (h * 0.66)) * 2.5 + m + (pl % 2 ? 0.2 : -0.15), 0, 4.999), i = Math.floor(q); g.fillStyle = y < 1 ? '#f0bd84' : y < 3 ? '#d99a66' : y % bh === bh - 1 ? '#69402b' : F2[q - i > by(x, y) ? i + 1 : i]; g.fillRect(x, y, 1, 1); }
+    g.fillStyle = 'rgba(60,26,20,.35)'; g.fillRect(0, 3, W, 1);
+    // Mehl auf der Arbeitsfläche
+    for (let i = 0; i < W * 5; i++) { const a = rr(0, TAU), r = Math.sqrt(rnd()) * 1.18, x = MX + Math.cos(a) * (RX + 8) * r, y = MY - TY + Math.sin(a) * (RY + 8) * r; g.fillStyle = rnd() > 0.5 ? 'rgba(255,248,235,.55)' : 'rgba(255,244,225,.25)'; g.fillRect(x | 0, y | 0, rnd() > 0.8 ? 2 : 1, 1); }
+    // Zimtstangen und Sternanis am Rand
+    const zx = W - 25, zy = 13; for (let k = 0; k < 3; k++) { g.fillStyle = 'rgba(50,22,16,.35)'; g.fillRect(zx + k, zy + k * 4 + 2, 20, 2); g.fillStyle = '#8a4a26'; g.fillRect(zx - k, zy + k * 4, 20, 3); g.fillStyle = '#b86f3c'; g.fillRect(zx - k, zy + k * 4, 20, 1); g.fillStyle = '#4e2614'; g.fillRect(zx - k, zy + k * 4 + 1, 2, 1); } g.fillStyle = '#d42f3c'; g.fillRect(zx + 7, zy - 1, 2, 13);
+    for (let a = 0; a < 8; a++) for (let r = 1; r < 6; r++) { g.fillStyle = r > 3 ? '#a3603a' : '#6b3820'; g.fillRect(Math.round(14 + Math.cos(a * TAU / 8) * r), Math.round(18 + Math.sin(a * TAU / 8) * r), 1, 1); } g.fillStyle = '#f0c078'; g.fillRect(14, 18, 1, 1);
+  });
+  // Backofen, schiebt sich über den Tisch
+  OFEN = mk(W, VH - TY + 6, g => {
+    const h = VH - TY + 6, Q = (x, y, w, hh, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(hh)); };
+    for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) { const q = clamp(2.7 - Math.abs(x / W - 0.42) * 2.6 - y / h * 0.9, 0, 2.999), i = Math.floor(q); Q(x, y, 1, 1, ['#224a4c', '#2c5d5c', '#38726d', '#47877e'][q - i > by(x, y) ? i + 1 : i]); }
+    Q(0, 0, W, 4, '#d8dce6'); Q(0, 0, W, 1, '#ffffff'); Q(0, 4, W, 1, '#8f97ab'); Q(0, 25, W, 1, '#1b3c3f'); Q(0, 26, W, 1, '#5b9a90');
+    for (let i = 0; i < 5; i++) { const x = W * (0.14 + i * 0.18), y = 15; for (let b = -5; b <= 5; b++) for (let a = -5; a <= 5; a++) if (a * a + b * b <= 27) Q(x + a, y + b, 1, 1, a * a + b * b > 18 ? '#6d5a3a' : a + b < -3 ? '#fff0c0' : '#e2b95c'); Q(x, y - 4, 1, 4, '#5a3a22'); }
+    const O = ofenFenster(); Q(O.x - 9, O.y - 13 - TY, O.w + 18, 5, '#e8ebf2'); Q(O.x - 9, O.y - 13 - TY, O.w + 18, 1, '#ffffff'); Q(O.x - 9, O.y - 9 - TY, O.w + 18, 1, '#7f879c');
+    Q(O.x - 6, O.y - 6 - TY, O.w + 12, O.h + 12, '#1b3c3f'); Q(O.x - 5, O.y - 5 - TY, O.w + 10, O.h + 10, '#d5a94e'); Q(O.x - 5, O.y - 5 - TY, O.w + 10, 1, '#ffe8a8'); Q(O.x - 3, O.y - 3 - TY, O.w + 6, O.h + 6, '#2a1512');
+    for (let y = 0; y < O.h; y++) for (let x = 0; x < O.w; x++) { const q = clamp(5.2 - Math.hypot((x - O.w / 2) / (O.w * 0.6), (y - O.h * 0.95) / (O.h * 0.95)) * 4.2, 0, 4.999), i = Math.floor(q); Q(O.x + x, O.y - TY + y, 1, 1, ['#3a1612', '#5e2215', '#8f3a18', '#c25a1e', '#ea8a30', '#ffb850'][q - i > by(x, y) ? i + 1 : i]); }
+  });
+}
+const ofenFenster = () => { const w = Math.min(VW - 26, 190), h = HOCH ? 96 : 66; return { x: Math.round(VW / 2 - w / 2), y: Math.round((TY + 26 + VH) / 2 - h / 2 + 4), w, h }; };
+
+function maleRaum() {
+  ctx.drawImage(WAND, 0, 0);
+  const f = FEN; for (const s of flocken) { const x = f.x + 1 + ((s.x + Math.sin(time * 0.7 + s.p) * 0.03 + 1) % 1) * (f.w - 2), y = f.y + ((s.y + time * s.v) % 1) * f.h; if (Math.abs(x - f.x - f.w / 2) < 2.5 || Math.abs(y - f.y - f.h * 0.45 - 1) < 2 || x < f.x + 8 || x > f.x + f.w - 9) continue; R(x, y, 1, 1, s.v > 0.1 ? '#ffffff' : '#b9c6ee'); }
+  for (const [x, y, i] of LICHT) { const an = Math.sin(time * 1.6 + i * 2.1) > -0.35, c = ['#ffd76a', '#ff7a70', '#8fe0a0', '#8fc8ff'][i % 4]; if (an) { ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(GLUTK, x - 9, y - 8); ctx.globalCompositeOperation = 'source-over'; } R(x - 1, y, 2, 3, an ? c : '#7a5a50'); if (an) R(x - 1, y, 1, 1, '#ffffff'); }
+}
+const PLATZ = () => HOCH ? [VW * 0.2, VW * 0.8, VW * 0.5] : [VW * 0.24, VW * 0.76, VW * 0.5];
+function maleFreunde() {
+  const P = PLATZ(), z = HOCH ? 1 : 0.86, hop = i => -Math.round(Math.abs(Math.sin(hops[i] * Math.PI * 2)) * 5 * Math.min(1, hops[i] * 2)), at = i => Math.sin(time * 1.7 + i * 2) > 0.6 ? 1 : 0, froh = scene === 'finale' || hops[0] > 0;
+  sprite(BILD[1], P[2], TY - 3 + hop(2) + at(2), 0.86 * z, 0.86 * z, SL_CX, SL_BASE);
+  sprite(liluSit(Math.sin(time * 0.9) > 0.98 ? 0 : 0.1, froh ? 'froh' : 'offen'), P[0], TY + 3 + hop(0) + at(0), 0.56 * z, 0.56 * z, SIT_CX, SIT_BASE);
+  sprite(BILD[0], P[1], TY + 4 + hop(1) + at(1), z, z, SL_CX, SL_BASE);
+}
+// ---------- Teig ----------
+let teigBild = null, teigP = -1;
+function teigForm() { const e = weich(p); return [lerp(27, RX, e), lerp(HOCH ? 23 : 20, RY, e)]; }
+function maleTeig(alpha = 1) {
+  const q = Math.round(p * 60); if (q !== teigP || !teigBild) { teigP = q; const [a, b] = teigForm(), w = RX * 2 + 24, h = RY * 2 + 30, dick = lerp(9, 2, weich(p));
+    teigBild = mk(w, h, g => { const cx = w / 2, cy = h / 2, rand = w2 => 1 + (Math.sin(w2 * 3 + 1) * 0.035 + Math.sin(w2 * 5 + 2.2 + p * 2) * 0.025 + Math.sin(w2 * 9) * 0.01) * lerp(0.7, 1.3, p);
+      const dr = (x, y) => Math.hypot((x - cx) / a, (y - cy) / b) / rand(Math.atan2((y - cy) / b, (x - cx) / a));
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const r = dr(x, y); if (r <= 1) { const nx = (x - cx) / a, ny = (y - cy) / b, l = lerp(-nx * 0.5 - ny * 0.7, 0, weich(p)) + (hash(x >> 1, y >> 1) - 0.5) * 0.12 + Math.sin(x * 0.09 + y * 0.05) * 0.06, dd = by(x, y) * 0.16; g.fillStyle = r > 0.965 ? (ny + nx < 0 ? '#fff6dd' : '#d2ac74') : l > 0.34 + dd ? '#fff7e2' : l > -0.02 + dd ? '#f8e8c4' : l > -0.36 + dd ? '#f1dbaf' : '#e2c58f'; g.fillRect(x, y, 1, 1); } else if (dr(x - dick * 0.4, y - dick) <= 1) { g.fillStyle = dr(x, y - dick * 0.55) <= 1 ? '#cda468' : 'rgba(60,28,18,.32)'; g.fillRect(x, y, 1, 1); } } }); }
+  ctx.globalAlpha = alpha; ctx.drawImage(teigBild, Math.round(MX - teigBild.width / 2), Math.round(MY - teigBild.height / 2)); ctx.globalAlpha = 1;
+}
+function maleHolz() { const { x, y } = holz, L = HOCH ? 58 : 66, X = Math.round(x), Y = Math.round(y);
+  ctx.fillStyle = 'rgba(50,22,16,.3)'; ctx.fillRect(X - L + 3, Y + 9, L * 2, 5);
+  for (const d of [-1, 1]) { const a = d < 0 ? X - L - 15 : X + L; R(a, Y - 3, 15, 7, OUT); R(a + 1, Y - 2, 13, 5, '#b03a40'); R(a + 1, Y - 2, 13, 1, '#ea7a72'); }
+  R(X - L - 1, Y - 9, L * 2 + 2, 19, OUT); for (let j = 0; j < 17; j++) { const t = j / 16; R(X - L, Y - 8 + j, L * 2, 1, t < 0.12 ? '#e9bd86' : t < 0.3 ? '#fbdcac' : t < 0.55 ? '#e9bd86' : t < 0.8 ? '#cf9a62' : '#a8713f'); }
+  for (let i = 0; i < 16; i++) { const w = ((hash(i, 3) + dreh / 50) % 1 + 1) % 1, yy = -8 + w * 16; R(X - L + 4 + hash(i, 9) * (L * 2 - 20), Y + yy, 5 + hash(i, 5) * 11, 1, 'rgba(130,78,42,.45)'); }
+}
+// ---------- Leisten unten ----------
+const formPos = i => [Math.round(MX + (i - 2.5) * (HOCH ? Math.min(30, (VW - 8) / 6) : 38)), VH - 20];
+const farbPos = i => [Math.round(MX + (i - 3.5) * 22), VH - 17];
+function leiste(w, h) { const x = Math.round(MX - w / 2), y = VH - h - 3; R(x - 1, y - 1, w + 2, h + 2, OUT); R(x, y, w, h, '#6a3f2d'); R(x, y, w, 1, '#b07a52'); R(x, y + h - 2, w, 2, '#4a2a20'); }
+function maleFormen() { leiste(Math.min(VW - 4, HOCH ? 184 : 236), 34); NAMEN.forEach((n, i) => { if (zieht && zieht.form === n) return; const [x, y] = formPos(i); ctx.imageSmoothingEnabled = true; ctx.drawImage(BLECH[n], x - 13, y - 13 + Math.round(Math.sin(time * 2 + i) * 0.6), 26, 26); ctx.imageSmoothingEnabled = false; }); }
+function maleFarben() { leiste(182, 27);
+  for (let i = 0; i < 8; i++) { const [x, y] = farbPos(i), an = werkzeug === i, r = an ? 9 : 7; for (let b = -r; b <= r; b++) for (let a = -r; a <= r; a++) { const q = Math.hypot(a, b); if (q > r + 0.3) continue; let c = i < 6 ? GUSS[i] : [244, 226, 200]; if (i < 6 && a + b < -r * 0.75) c = mix(c, [255, 255, 255], 0.5); if (i < 6 && a + b > r * 0.9) c = c.map(v => v * 0.8); R(x + a, y + b, 1, 1, q > r - 1 ? (an ? '#fff3cf' : '#2f1a1c') : `rgb(${c.map(Math.round)})`); }
+    if (i === 6) for (const [a, b, c] of [[-4, -2, 0], [-1, 2, 1], [1, -4, 2], [3, 1, 3], [-4, 2, 5], [0, -1, 0]]) R(x + a, y + b, 2, 1, STREU[c]); if (i === 7) for (let j = -2; j <= 2; j++) { R(x + j, y + j, 1, 1, '#b5404c'); R(x + j, y - j, 1, 1, '#b5404c'); } } }
+const knopf = () => HOCH ? { x: MX - 33, y: MY + 58, w: 66, h: 16 } : { x: MX + 74, y: MY - 8, w: 66, h: 16 };
+function maleKnopf(t) { const b = knopf(); R(b.x - 1, b.y - 1, b.w + 2, b.h + 2, OUT); R(b.x, b.y, b.w, b.h, '#4cae6a'); R(b.x, b.y, b.w, 1, '#a4eab0'); R(b.x, b.y + b.h - 2, b.w, 2, '#2f7a48'); text(t, b.x + b.w / 2, b.y + 5, 1, '#ffffff', { shadow: null }); }
+function schild(t) { const w = textW(t, 1) + 14, x = Math.round(MX - w / 2), y = HOCH ? TY + 13 : TY + 5; R(x - 1, y, w + 2, 13, OUT); R(x, y - 1, w, 15, OUT); R(x, y, w, 13, '#fff1d8'); R(x, y + 11, w, 2, '#e2c69c'); text(t, MX, y + 3, 1, '#7a3a2c', { shadow: null }); }
+
+// ===================== Ablauf =====================
+function resize() {
+  const dpr = window.devicePixelRatio || 1, w = innerWidth, h = innerHeight; HOCH = h > w;
+  K = Math.max(1, Math.round(Math.min(w / (HOCH ? 188 : 330), h / (HOCH ? 330 : 216)) * dpr)); VW = Math.ceil(w * dpr / K); VH = Math.ceil(h * dpr / K);
+  const alt = [MX, MY, RX, RY]; cv.width = VW; cv.height = VH; cv.style.width = VW * K / dpr + 'px'; cv.style.height = VH * K / dpr + 'px'; ctx.imageSmoothingEnabled = false;
+  TY = Math.round(VH * (HOCH ? 0.36 : 0.35)); MX = Math.round(VW / 2); const o = TY + (HOCH ? 30 : 20), u = VH - 40; MY = Math.round((o + u) / 2); RY = Math.min(74, Math.round((u - o) / 2) - 2); RX = HOCH ? Math.min(98, Math.round(VW / 2 - 10)) : 118;
+  teigBild = null; if (alt[0]) for (const k of kekse) { k.x = MX + (k.x - alt[0]) * RX / alt[2]; k.y = MY + (k.y - alt[1]) * RY / alt[3]; } if (scene === 'teig' && holz) holz = { x: MX, y: MY - RY - 6 };
+  baueKueche();
+}
+function los() { scene = 'teig'; sceneT = 0; p = 0; kekse = []; nr = 0; werkzeug = 1; ofenY = 1; gebacken = false; gegessen = false; fertigT = 0; restWeg = 0; zieht = null; finger = null; wechsel = 0; herzen = []; hinweisT = 0; holz = { x: MX, y: MY - RY * 0.72 }; }
+function rollen(x, y) { const dx = x - holz.x, dy = y - holz.y, L = Math.hypot(dx, dy * 1.2); holz.x = clamp(x, MX - RX * 0.5, MX + RX * 0.5); holz.y = clamp(y, TY + 20, VH - 14); dreh += dy;
+  const [, b] = teigForm(); if (Math.abs(holz.y - MY) < b + 8 && p < 1) { p = Math.min(1, p + L / (RY * 17)); reiben(Math.min(330, L * 40)); malT = 0.12; if (Math.random() < L * 0.05) staub(holz.x + zuf(-50, 50), holz.y + zuf(-4, 8), 1); if (Math.floor(p * 9) !== Math.floor((p - L / (RY * 17)) * 9)) dumpf(0.5); if (p >= 1) { fertigT = 0.001; freude(); reiben(0); } } }
+const frei = (x, y, ab) => ((x - MX) / (RX - 19)) ** 2 + ((y - MY) / Math.max(4, RY - 21)) ** 2 <= 1 && kekse.every(k => Math.hypot(k.x - x, k.y - y) >= ab);
+function stechen(form, x, y) { for (const ab of [43, 38, 32, 24]) { let best = null, bd = 1e9; for (let yy = MY - RY; yy <= MY + RY; yy += 2) for (let xx = MX - RX; xx <= MX + RX; xx += 2) { const d = Math.hypot(xx - x, yy - y); if (d < bd && frei(xx, yy, ab)) { bd = d; best = [xx, yy]; } } if (best) { const k = neuerKeks(form, ...best); k.druck = 1; kekse.push(k); plopp(); staub(best[0], best[1] + 12, 9); hops[kekse.length % 3] = 1; if (kekse.length >= ANZAHL) fertigT = 0.001; return; } } }
+function staub(x, y, n) { for (let i = 0; i < n; i++) partikel.push({ x: x + zuf(-8, 8), y: y + zuf(-3, 3), vx: zuf(-14, 14), vy: zuf(-20, -4), g: 26, l: zuf(0.4, 0.9), c: '#fff6e4', s: 1 }); }
+function kruemel(x, y, n) { for (let i = 0; i < n; i++) partikel.push({ x: x + zuf(-4, 4), y: y + zuf(-4, 4), vx: zuf(-34, 34), vy: zuf(-50, -8), g: 150, l: zuf(0.4, 0.9), c: ['#e3a352', '#fae0a8', '#b8752e'][i % 3], s: Math.random() < 0.3 ? 2 : 1 }); }
+function funkeln(x, y, n, r = 40) { for (let i = 0; i < n; i++) { const a = zuf(0, TAU), v = zuf(0.4, 1) * r; partikel.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: 0, l: zuf(0.5, 1), c: i % 2 ? '#fff6c8' : '#ffd76a', s: 1, stern: true }); } }
+function freude() { hops = [1, 1.15, 1.3]; glitzer(); funkeln(MX, MY, 22, 70); }
+function verzieren(x0, y0, x1, y1) {
+  const k = kekse[nr], M = MASKE[k.form], n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0))); let neu = false;
+  if (werkzeug === 6) { for (let i = 0; i < Math.max(1, n * 0.3); i++) { const x = Math.round(x1 + zuf(-8, 8)), y = Math.round(y1 + zuf(-8, 8)); if (k.streu.length < 420 && x > 2 && y > 2 && x < D - 4 && y < D - 4 && M[y * D + x] && M[y * D + x] !== 4 && M[(y + 3) * D + x + 3]) { k.streu.push({ x, y, c: Math.floor(Math.random() * 6), r: Math.floor(Math.random() * 4) }); neu = true; if (Math.random() < 0.35) klimper(); } } }
+  else { const rad = werkzeug === 7 ? 6 : 3.6; for (let s = 0; s <= n; s++) { const x = lerp(x0, x1, s / n), y = lerp(y0, y1, s / n); for (let yy = Math.floor(y - rad); yy <= y + rad; yy++) for (let xx = Math.floor(x - rad); xx <= x + rad; xx++) if (xx >= 0 && yy >= 0 && xx < D && yy < D && (xx - x) ** 2 + (yy - y) ** 2 <= rad * rad && M[yy * D + xx] && M[yy * D + xx] !== 4) { k.guss[yy * D + xx] = werkzeug === 7 ? 0 : werkzeug + 1; neu = true; } if (werkzeug === 7) k.streu = k.streu.filter(q => Math.hypot(q.x - x, q.y - y) > rad); } }
+  if (neu) { dirty = true; k.verziert = true; } return neu;
+}
+function weiter() { if (wechsel > 0) return; wechsel = 0.001; hops[nr % 3] = 1; glitzer(); funkeln(MX, MY, 16, 60); reiben(0); }
+function beissen(k, x, y, r) { k.biss.push({ x, y, r }); maleKeks(k); }
+function rest(k) { const d = k.bild.getContext('2d').getImageData(0, 0, D, D).data; let n = 0, g = 0; for (let i = 0; i < D * D; i++) { if (MASKE[k.form][i]) g++; if (d[i * 4 + 3]) n++; } return n / g; }
+const WEM = [0, 1, 2], tellerY = () => TY + (HOCH ? 44 : 30), freundKeks = i => [PLATZ()[i], tellerY() + (i === 2 && HOCH ? 0 : 0)], KS = () => HOCH ? 38 : 32, grossY = () => HOCH ? Math.round((TY + 60 + VH - 22) / 2) : Math.round(VH - 60);
+
+function schritt(dt) {
+  malT -= dt; if (malT <= 0) reiben(0); hinweisT += dt; for (let i = 0; i < 3; i++) hops[i] = Math.max(0, hops[i] - dt * 1.1);
+  for (const k of kekse) k.druck = Math.max(0, k.druck - dt * 3.2);
+  if (dirty) { dirty = false; maleKeks(kekse[nr]); }
+  if (scene === 'teig' && fertigT > 0 && (fertigT += dt) > 1.3) { scene = 'stech'; sceneT = 0; fertigT = 0; hinweisT = 0; finger = null; }
+  else if (scene === 'stech' && fertigT > 0) { fertigT += dt; if (fertigT > 0.7) restWeg = clamp((fertigT - 0.7) / 0.7, 0, 1); if (fertigT > 1.9) { scene = 'ofen'; sceneT = 0; fertigT = 0; } }
+  else if (scene === 'ofen') { const raus = fertigT > 0; if (raus) fertigT += dt; ofenY = raus ? weich((fertigT - 0.5) / 0.9) : 1 - weich(sceneT / 1);
+    if (sceneT > 1 && !raus) { const b = clamp((sceneT - 1) / 8.5, 0, 1.6), alt = kekse[0].bak, neu = Math.min(1.12, Math.round(b * 24) / 24); if (neu !== alt) for (const k of kekse) { k.bak = neu; maleKeks(k); } if (Math.floor(sceneT * 2) !== Math.floor((sceneT - dt) * 2) && b < 0.95) ticken(); if (b >= 0.95 && !gebacken) { gebacken = true; klingeln(); hops = [1, 1.1, 1.2]; } knistern(12); }
+    if (raus && fertigT > 1.5) { scene = 'deko'; sceneT = 0; fertigT = 0; nr = 0; hinweisT = 0; } }
+  else if (scene === 'deko' && wechsel > 0) { wechsel += dt; if (wechsel > 0.55 && !finger?.neu) { if (wechsel - dt <= 0.55) { nr++; if (nr >= ANZAHL) { nr = ANZAHL - 1; scene = 'finale'; sceneT = 0; wechsel = 0; naechsterBiss = 3.2; freude(); return; } } } if (wechsel > 1.05) wechsel = 0; }
+  else if (scene === 'finale') { if (sceneT > naechsterBiss) { const i = Math.floor(Math.random() * 3), k = kekse[i]; naechsterBiss = sceneT + zuf(0.7, 1.5); if (k.biss.length < 5) { const a = -Math.PI / 2 + (k.biss.length - 2) * 0.62 + zuf(-0.15, 0.15); beissen(k, D / 2 + Math.cos(a) * 38, D / 2 + Math.sin(a) * 38, zuf(12, 16)); const [x, y] = freundKeks(i); kruemel(x, y - 10, 7); hops[i] = 0.5; knusper(0.45); } } }
+  partikel = partikel.filter(q => (q.l -= dt) > 0); for (const q of partikel) { q.vy += q.g * dt; q.x += q.vx * dt; q.y += q.vy * dt; if (q.stern) { q.vx *= 0.97; q.vy *= 0.97; } }
+  herzen = herzen.filter(h => (h.t += dt) < 3); for (const h of herzen) { h.y -= dt * h.v; h.x += Math.sin(h.t * 3 + h.v) * dt * 6; }
+}
+const HERZCHEN = ['.x.x.', 'xxxxx', 'xxxxx', '.xxx.', '..x..'];
+function teller(x, y, r, ry) { for (let b = -ry; b <= ry + 3; b++) for (let a = -r; a <= r; a++) { const q = (a / r) ** 2 + (b / ry) ** 2, s = (a / r) ** 2 + ((b - 3) / ry) ** 2; if (q <= 1) R(x + a, y + b, 1, 1, q > 0.93 ? '#c4344a' : q > 0.8 ? '#fffaf0' : q > 0.62 ? (a + b < 0 ? '#e2d8cc' : '#ffffff') : '#f6efe4'); else if (s <= 1) { ctx.fillStyle = 'rgba(50,22,16,.35)'; ctx.fillRect(Math.round(x + a), Math.round(y + b), 1, 1); } } }
+let TELLER = {}; function zeigTeller(x, y, r, ry) { const key = r + '/' + ry; if (!TELLER[key]) TELLER[key] = mk(r * 2 + 1, ry * 2 + 4, g => { const P = (a, b, c) => { g.fillStyle = c; g.fillRect(a + r, b + ry, 1, 1); }; for (let b = -ry; b <= ry + 3; b++) for (let a = -r; a <= r; a++) { const q = (a / r) ** 2 + (b / ry) ** 2, s = (a / r) ** 2 + ((b - 3) / ry) ** 2; if (q <= 1) P(a, b, q > 0.94 ? '#b9b0ac' : q > 0.86 ? '#fffdf6' : q > 0.76 ? '#d2475a' : q > 0.6 ? '#fffaf0' : q > 0.54 ? (a + b < 0 ? '#d9cfc4' : '#ffffff') : '#f4ecdf'); else if (s <= 1) P(a, b, 'rgba(50,22,16,.38)'); } }); ctx.drawImage(TELLER[key], Math.round(x) - r, Math.round(y) - ry); }
+function kerze(x, y) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.75 + Math.sin(time * 9) * 0.05 + Math.sin(time * 15) * 0.05; ctx.drawImage(GLUT, Math.round(x - 60), Math.round(y - 82)); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; R(x - 7, y - 1, 14, 4, OUT); R(x - 6, y - 1, 12, 3, '#d8a83e'); R(x - 6, y - 1, 12, 1, '#ffe28a'); R(x - 4, y - 17, 8, 17, OUT); R(x - 3, y - 16, 6, 15, '#fff1da'); R(x + 1, y - 16, 2, 15, '#e4c49a'); R(x - 3, y - 16, 1, 7, '#ffffff'); R(x, y - 19, 1, 3, '#3a2018'); const f = Math.sin(time * 12) * 0.7; for (const [w, h, c] of [[4, 9, '#f28a30'], [3, 7, '#ffc850'], [1, 4, '#fffbe0']]) for (let j = 0; j < h; j++) { const ww = Math.max(1, Math.round(w * Math.sin((1 - j / h) * 2.3))); R(x + 0.5 - ww / 2 + f * j / h, y - 18 - j, ww, 1, c); } }
+function zeichne() {
+  maleRaum(); maleFreunde(); ctx.drawImage(TISCH, 0, TY);
+  if (scene === 'start') { zeigTeller(MX, MY + 4, 58, HOCH ? 44 : 34); START.forEach((k, i) => zeigeKeks(k, MX + [-26, 24, -2][i], MY + [-6, -10, 14][i] * (HOCH ? 1 : 0.7), 44, 2)); if (HOCH) kerze(26, MY - 50); else { kerze(MX - 92, MY + 12); }
+    text('TÜRCHEN 22', MX, TY + (HOCH ? 16 : 6), 2, '#fff3d8', { shadow: '#5a2c22' }); if (Math.floor(time * 1.3) % 3) text(GERAET ? 'ANTIPPEN' : 'ANKLICKEN', MX, HOCH ? VH - 40 : VH - 20, 2, '#fff3d8', { shadow: '#5a2c22' }); }
+  if (scene === 'teig') { maleTeig(); maleHolz(); schild(p >= 1 ? 'WUNDERBAR' : 'TEIG AUSROLLEN'); if (p < 1) { const w = 60, x = MX - w / 2, y = VH - 13; R(x - 1, y - 1, w + 2, 6, OUT); R(x, y, w, 4, '#6a3f2d'); R(x, y, w * p, 4, '#ffd98a'); R(x, y, w * p, 1, '#fff6d8'); if (p < 0.04) { const o = Math.sin(time * 3) * 8; pfeil(MX + (HOCH ? 78 : 92), MY - 16 + o, -1); pfeil(MX + (HOCH ? 78 : 92), MY + 10 + o, 1); } } }
+  if (scene === 'stech') { if (restWeg < 1) maleTeig(1 - restWeg);
+    for (const k of kekse) { if (restWeg < 1) { ctx.globalAlpha = 1 - restWeg; ctx.imageSmoothingEnabled = true; ctx.drawImage(k.sch || k.bild, Math.round(k.x - 21.5), Math.round(k.y - 21.5), 43, 43); ctx.imageSmoothingEnabled = false; ctx.globalAlpha = 1; } zeigeKeks(k, k.x, k.y - restWeg * 2, 40, restWeg * 3); if (k.druck > 0) { ctx.globalAlpha = Math.min(1, k.druck * 2); ctx.imageSmoothingEnabled = true; ctx.drawImage(BLECH[k.form], Math.round(k.x - 21), Math.round(k.y - 21 - (1 - k.druck) * 14), 42, 42); ctx.imageSmoothingEnabled = false; ctx.globalAlpha = 1; } }
+    if (!fertigT) { maleFormen(); schild(kekse.length ? 'NOCH ' + (ANZAHL - kekse.length) : 'FORM AUF DEN TEIG ZIEHEN'); } else schild('AB IN DEN OFEN');
+    if (zieht) { const ok = drauf(zieht.x, zieht.y); ctx.globalAlpha = 0.25; ctx.drawImage(kekse[0]?.sch || BLECH[zieht.form], Math.round(zieht.x - 18), Math.round(zieht.y - 14), 0, 0); ctx.globalAlpha = ok ? 1 : 0.75; ctx.imageSmoothingEnabled = true; ctx.drawImage(BLECH[zieht.form], Math.round(zieht.x - 21), Math.round(zieht.y - 21), 42, 42); ctx.imageSmoothingEnabled = false; ctx.globalAlpha = 1; } }
+  if (scene === 'ofen') { if (fertigT < 0.5) for (const k of kekse) if (!gebacken && sceneT < 1) zeigeKeks(k, k.x, k.y - 2, 40, 3); if (fertigT > 0.5) { zeigeKeks(kekse[0], MX, MY, D, 4); }
+    const o = Math.round(ofenY * (VH - TY + 8)), O = ofenFenster(); ctx.drawImage(OFEN, 0, TY + o); ctx.save(); ctx.beginPath(); ctx.rect(O.x, O.y + o, O.w, O.h); ctx.clip();
+    const bl = Math.round(O.y + o + O.h * 0.66), s = Math.min(42, (O.w - 14) / 4), b = kekse[0].bak, gr = s * (0.9 + Math.min(1, b) * 0.13); R(O.x, bl + 13, O.w, 2, '#2a1512'); R(O.x + 3, bl + 4, O.w - 6, 8, '#4a4654'); R(O.x + 3, bl + 4, O.w - 6, 1, '#9a94a6'); kekse.forEach((k, i) => zeigeKeks(k, O.x + O.w / 2 + (i - 1.5) * s, bl - gr * 0.36, gr, 2));
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.55 + Math.sin(time * 7) * 0.05; ctx.drawImage(GLUT, O.x + O.w / 2 - 110, O.y + o + O.h - 70, 220, 130); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; for (let i = 0; i < 9; i++) { const a = (time * 0.35 + i / 9) % 1, x = O.x + ((i * 37) % O.w) + Math.sin(time * 3 + i) * 3; R(x, O.y + o + O.h * (1 - a), 1, 2, `rgba(255,214,140,${0.55 * (1 - a)})`); }
+    ctx.fillStyle = 'rgba(255,255,255,.09)'; for (let i = 0; i < 12; i++) ctx.fillRect(O.x + 10 + i, O.y + o + O.h - i * 9, 9, 9); ctx.restore();
+    if (ofenY < 0.05) { if (gebacken) { if (Math.floor(time * 3) % 4) schildOfen(GERAET ? 'FERTIG! ANTIPPEN' : 'FERTIG! ANKLICKEN'); } else schildOfen('SIE WERDEN GOLDEN'); } }
+  if (scene === 'deko') { const a = wechsel ? wechsel < 0.55 ? weich(wechsel / 0.5) : -(1 - weich((wechsel - 0.55) / 0.5)) : 0, k = kekse[nr]; zeigeKeks(k, MX + a * -(VW * 0.5 + 60), MY, D, 4); if (!wechsel) { schild(k.verziert ? (nr + 1) + ' VON ' + ANZAHL : 'MIT ZUCKERGUSS MALEN'); if (k.verziert || sceneT > 6) maleKnopf(nr < ANZAHL - 1 ? 'WEITER' : 'SERVIEREN'); } maleFarben(); }
+  if (scene === 'finale') { const e = weich(sceneT / 1.2); for (let i = 0; i < 3; i++) { const [x, y] = freundKeks(i), s = KS(); zeigTeller(x, y + 2, HOCH ? 24 : 21, HOCH ? 15 : 11); zeigeKeks(kekse[i], lerp(MX, x, e), lerp(MY, y - 3, e), s, 2); }
+    const gy = grossY(), gs = HOCH ? D : 84; zeigTeller(MX, gy + 3, HOCH ? 68 : 62, HOCH ? 56 : 45); kerze(HOCH ? 20 : MX - 92, gy + (HOCH ? -44 : 14)); if (!gegessen) zeigeKeks(kekse[3], MX, gy, gs, 3);
+    if (sceneT > 2.2) { if (!gegessen) { if (!kekse[3].biss.length) text('DER GROSSE IST FÜR DICH', MX, VH - 11, 1, '#fff3d8', { shadow: '#5a2c22' }); } else { for (const [a, b] of [[-14, 6], [8, -5], [15, 9], [-4, 12], [-20, -4], [3, 3]]) R(MX + a, gy + b, 2, 1, '#d9954a'); if (sceneT - gegessen > 2) text('NOCHMAL', MX, VH - 11, 1, '#fff3d8', { shadow: '#5a2c22' }); } } }
+  for (const h of herzen) { ctx.globalAlpha = Math.min(1, (3 - h.t) * 1.2); HERZCHEN.forEach((z, j) => [...z].forEach((c, i) => { if (c === 'x') R(h.x + i, h.y + j, 1, 1, j < 2 && i < 2 ? '#ffb0c0' : h.c); })); ctx.globalAlpha = 1; }
+  for (const q of partikel) { ctx.globalAlpha = Math.min(1, q.l * 2.5); R(q.x, q.y, q.s, q.s, q.c); if (q.stern && q.l > 0.5) { R(q.x - 1, q.y, 3, 1, q.c); R(q.x, q.y - 1, 1, 3, q.c); } } ctx.globalAlpha = 1;
+  const mx = VW - 14, my = HOCH ? 16 : 14; ctx.fillStyle = 'rgba(47,20,28,.6)'; ctx.fillRect(mx - 3, my - 3, 14, 13); R(mx, my + 2, 2, 3, '#fff3d8'); R(mx + 2, my, 2, 7, '#fff3d8'); if (muted) for (let i = 0; i < 4; i++) { R(mx + 5 + i, my + 1 + i, 1, 1, '#ff8a9a'); R(mx + 8 - i, my + 1 + i, 1, 1, '#ff8a9a'); } else { R(mx + 5, my + 2, 1, 3, '#fff3d8'); R(mx + 7, my, 1, 7, '#fff3d8'); }
+}
+function pfeil(x, y, d) { for (let i = 0; i < 5; i++) { R(x - i, y + i * -d * -1 * (d < 0 ? 1 : -1), 2, 2, '#fff3d8'); R(x + i, y + i * -d * -1 * (d < 0 ? 1 : -1), 2, 2, '#fff3d8'); } }
+function schildOfen(t) { const O = ofenFenster(); text(t, MX, HOCH ? Math.min(VH - 14, O.y + O.h + 22) : VH - 9, 1, '#fff3d8', { shadow: '#17383a' }); }
+const START = ['stern', 'herz', 'tanne'].map((f, i) => { const k = neuerKeks(f, 0, 0), M = MASKE[f]; k.bak = 1; for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) { let innen = M[y * D + x]; for (const [a, b] of [[-8, 0], [8, 0], [0, -8], [0, 8], [-6, -6], [6, 6], [6, -6], [-6, 6]]) innen = innen && x + a >= 0 && x + a < D && y + b >= 0 && y + b < D && M[(y + b) * D + x + a]; if (innen) k.guss[y * D + x] = [1, 3, 4][i]; } for (let j = 0; j < 400 && k.streu.length < 26; j++) { const x = ri(8, D - 9), y = ri(8, D - 9); if (k.guss[y * D + x]) k.streu.push({ x, y, c: ri(0, 5), r: ri(0, 3) }); } maleKeks(k); return k; });
+
+// ===================== Klang =====================
+let AC = null, OUTG = null, HALL = null, REIB = null, REIB2 = null, muted = false, spielt = false;
+try { muted = localStorage.getItem('lilu22-stumm') === '1'; } catch (e) {}
+const HZ = n => { const m = n.match(/([A-G]#?)(\d)/); return 440 * 2 ** ((['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'].indexOf(m[1]) - 9) / 12 + (+m[2] - 4)); };
+function rauschen(sek) { const b = AC.createBuffer(1, AC.sampleRate * sek, AC.sampleRate), d = b.getChannelData(0); let l = 0; for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; l = (l + 0.04 * w) / 1.04; d[i] = w * 0.5 + l * 3; } return b; }
+// iPhones spielen Web-Audio im Lautlos-Modus sonst nicht ab: ein stummer Audio-Ton schaltet auf "Wiedergabe" um
+let stille = null;
+function stillesWav() { const n = 8000, b = new Uint8Array(44 + n), v = new DataView(b.buffer), s = (o, t) => [...t].forEach((c, i) => b[o + i] = c.charCodeAt(0));
+  s(0, 'RIFF'); v.setUint32(4, 36 + n, true); s(8, 'WAVE'); s(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' })); }
+function entsperren() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  if (!stille) { stille = new Audio(stillesWav()); stille.loop = true; stille.setAttribute('playsinline', ''); }
+  if (stille.paused) stille.play().catch(() => {});
+  wake(); if (AC && AC.state !== 'running' && !document.hidden) AC.resume().catch(() => {});
+}
+function wake() {
+  if (AC) { if (AC.state !== 'running') AC.resume(); return; }
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+  OUTG = AC.createGain(); OUTG.gain.value = muted ? 0 : 1; OUTG.connect(AC.destination);
+  HALL = AC.createConvolver(); const n = AC.sampleRate * 3.5, b = AC.createBuffer(2, n, AC.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3); }
+  HALL.buffer = b; const hg = AC.createGain(); hg.gain.value = 0.45; HALL.connect(hg).connect(OUTG);
+  const rb = rauschen(4);
+  // leiser Wind draußen
+  const wind = AC.createBufferSource(); wind.buffer = rb; wind.loop = true; const wl = AC.createBiquadFilter(); wl.type = 'lowpass'; wl.frequency.value = 420; const wg = AC.createGain(); wg.gain.value = 0.05;
+  wind.connect(wl).connect(wg).connect(OUTG); wind.start();
+  (function windWelle() { if (!AC) return; const t = AC.currentTime; wg.gain.setTargetAtTime(0.025 + Math.random() * 0.05, t, 1.5); wl.frequency.setTargetAtTime(300 + Math.random() * 300, t, 2); setTimeout(windWelle, 2500); })();
+  // Reiben am Glas: weiches Rauschen, das mit dem Finger lauter wird
+  const mk = (f, q) => { const s = AC.createBufferSource(); s.buffer = rb; s.loop = true; s.playbackRate.value = 0.9 + Math.random() * 0.2; const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = q; const g = AC.createGain(); g.gain.value = 0; s.connect(bp).connect(g); g.connect(OUTG); g.connect(HALL); s.start(); return { g, bp }; };
+  REIB = mk(1400, 0.7); REIB2 = mk(4200, 1.4);
+}
+function reiben(v) {
+  if (!REIB) return; const t = AC.currentTime, k = clamp(v / 900, 0, 1);
+  REIB.g.gain.setTargetAtTime(k * 0.22, t, 0.04); REIB2.g.gain.setTargetAtTime(k * k * 0.07, t, 0.05);
+  REIB.bp.frequency.setTargetAtTime(1100 + k * 900, t, 0.08); REIB2.bp.frequency.setTargetAtTime(3600 + k * 1600, t, 0.08);
+}
+// Knistern, wenn das Eis wächst
+let knackPuffer = null;
+function knistern(n) {
+  if (!AC || muted) return;
+  if (!knackPuffer) { knackPuffer = AC.createBuffer(1, AC.sampleRate * 0.012, AC.sampleRate); const d = knackPuffer.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4); }
+  const anz = Math.min(4, Math.floor(n / 90 + Math.random()));
+  for (let j = 0; j < anz; j++) { const s = AC.createBufferSource(); s.buffer = knackPuffer; s.playbackRate.value = 0.6 + Math.random() * 1.2; const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500 + Math.random() * 4000; const g = AC.createGain(); g.gain.value = 0.04 + Math.random() * 0.1;
+    let out = g; if (AC.createStereoPanner) { const p = AC.createStereoPanner(); p.pan.value = Math.random() * 1.6 - 0.8; g.connect(p); out = p; }
+    s.connect(hp).connect(g); out.connect(OUTG); out.connect(HALL); s.start(AC.currentTime + Math.random() * 0.016); }
+}
+function zinke(f, t, v, lang = 2.2) {
+  const g = AC.createGain(); g.connect(OUTG); g.connect(HALL);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + 0.005); g.gain.exponentialRampToValueAtTime(v * 0.25, t + 0.4); g.gain.exponentialRampToValueAtTime(0.0001, t + lang);
+  for (const [m, a, d] of [[1, 1, lang], [2.01, 0.2, 0.5], [3.98, 0.1, 0.18], [5.4, 0.04, 0.08]]) { const o = AC.createOscillator(), q = AC.createGain(); o.type = 'sine'; o.frequency.value = f * m; q.gain.setValueAtTime(a, t); q.gain.exponentialRampToValueAtTime(0.0001, t + d); o.connect(q).connect(g); o.start(t); o.stop(t + Math.min(lang, d) + 0.05); }
+}
+document.addEventListener('visibilitychange', () => { if (AC) document.hidden ? AC.suspend() : AC.resume(); });
+
+
+// Spieluhr: "O Tannenbaum" (Volksweise, 16. Jahrhundert), gemeinfrei
+const TEIL_A = 'C5:3 C5:1 C5:6 D5:2 E5:3 E5:1 E5:6 E5:2 D5:2 E5:2 F5:4 B4:4 D5:4 C5:6', LIED = `G4:2 ${TEIL_A} G4:2 ${TEIL_A} G5:2 G5:3 E5:1 A5:6 G5:2 G5:3 F5:1 F5:6 F5:2 F5:3 D5:1 G5:6 F5:2 F5:3 E5:1 E5:6 G4:2 ${TEIL_A}`, BASS = 'C C G C C C G C C G G C C C G C'.split(' '), S16 = 0.165;
+function spieleLied() {
+  if (!AC || spielt) return; spielt = true; let t = AC.currentTime + 0.4; const t0 = t + 2 * S16;
+  for (const x of LIED.split(' ')) { const [n, d] = x.split(':'); zinke(HZ(n) * 2, t + Math.random() * 0.012, 0.05, Math.max(1.3, d * S16 * 1.7)); zinke(HZ(n), t, 0.035, Math.max(1.2, d * S16 * 1.5)); t += d * S16; }
+  BASS.forEach((c, i) => { const q = t0 + i * 12 * S16, A = { C: ['C4', 'G4', 'E5'], G: ['G3', 'D4', 'B4'] }[c].map(HZ); zinke(A[0], q, 0.045, 2.4); zinke(A[1], q + 4 * S16, 0.02, 1.4); zinke(A[2], q + 8 * S16, 0.018, 1.4); });
+  setTimeout(() => { spielt = false; spieleLied(); }, (t - AC.currentTime + 5) * 1000);
+}
+let RB = null; function rausch(typ, f0, f1, v, dauer, q = 1, verz = 0) { if (!AC) return; RB = RB || rauschen(1); const t = AC.currentTime + verz, s = AC.createBufferSource(), fl = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = RB; fl.type = typ; fl.Q.value = q; fl.frequency.setValueAtTime(f0, t); fl.frequency.exponentialRampToValueAtTime(f1, t + dauer); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(v, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dauer); s.connect(fl).connect(g).connect(OUTG); s.start(t, Math.random() * 0.5, dauer + 0.03); }
+function ton(f0, f1, v, dauer) { if (!AC) return; const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dauer); g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dauer); o.connect(g).connect(OUTG); o.start(t); o.stop(t + dauer + 0.02); }
+const dumpf = v => { ton(110, 55, 0.22 * v, 0.14); rausch('lowpass', 500, 160, 0.18 * v, 0.12); }, plopp = () => { ton(330, 90, 0.26, 0.13); rausch('lowpass', 1400, 300, 0.2, 0.12); if (AC) zinke(2093, AC.currentTime + 0.03, 0.02, 0.5); };
+const glitzer = () => { if (AC) [1047, 1319, 1568, 2093].forEach((f, i) => zinke(f, AC.currentTime + i * 0.08, 0.045, 1.6)); }, klimper = () => { if (AC) zinke([2093, 2349, 2637, 3136, 3520][Math.floor(Math.random() * 5)], AC.currentTime + Math.random() * 0.04, 0.014, 0.25); };
+const ticken = () => rausch('bandpass', 2600, 2200, 0.05, 0.025, 6), klingeln = () => { if (AC) for (let i = 0; i < 3; i++) zinke(2349, AC.currentTime + i * 0.16, 0.08, 1.8); };
+const knusper = v => { for (let i = 0; i < 9; i++) rausch('bandpass', zuf(1400, 4200), zuf(900, 2400), v * zuf(0.15, 0.5), zuf(0.012, 0.045), 1.4, i * 0.018 + Math.random() * 0.02); ton(190, 90, 0.08 * v, 0.07); };
+
+// ===================== Bedienung =====================
+const zuPixel = e => { const dpr = window.devicePixelRatio || 1; return [e.clientX * dpr / K, e.clientY * dpr / K]; };
+const drauf = (x, y) => ((x - MX) / (RX + 6)) ** 2 + ((y - MY) / (RY + 8)) ** 2 <= 1, aufKeks = (x, y) => [x - MX + D / 2, y - MY + D / 2];
+addEventListener('pointerdown', e => {
+  if (e.isPrimary === false) return; e.preventDefault(); entsperren(); const [x, y] = zuPixel(e), touch = e.pointerType !== 'mouse';
+  if (x > VW - 24 && y < 32) { muted = !muted; if (OUTG) OUTG.gain.value = muted ? 0 : 1; try { localStorage.setItem('lilu22-stumm', muted ? '1' : '0'); } catch (er) {} return; }
+  if (scene === 'start') { los(); spieleLied(); return; }
+  if (scene === 'teig') { finger = { x, y, hx: holz.x, hy: holz.y }; return; }
+  if (scene === 'stech' && !fertigT) { NAMEN.forEach((n, i) => { const [a, b] = formPos(i); if (Math.abs(x - a) <= 15 && y > b - 19) zieht = { form: n, x, y: y - (touch ? 20 : 0), off: touch ? 20 : 0, x0: x, y0: y }; }); if (zieht) hui(); return; }
+  if (scene === 'ofen' && gebacken && !fertigT) { fertigT = 0.001; hui(); dumpf(0.8); return; }
+  if (scene === 'deko' && !wechsel) { for (let i = 0; i < 8; i++) { const [a, b] = farbPos(i); if (Math.abs(x - a) <= 11 && Math.abs(y - b) <= 14) { werkzeug = i; klimper(); return; } }
+    const b = knopf(); if ((kekse[nr].verziert || sceneT > 6) && x > b.x - 3 && x < b.x + b.w + 3 && y > b.y - 1 && y < b.y + b.h + 4) { finger = null; weiter(); return; }
+    const q = aufKeks(x, y); finger = { q }; verzieren(...q, ...q); return; }
+  if (scene === 'finale') { const gy = grossY(), gs = HOCH ? D : 84; if (gegessen) { if (sceneT - gegessen > 2 && y > VH - 26) los(); return; } if (sceneT > 1.2 && Math.hypot(x - MX, y - gy) < gs * 0.62) { const k = kekse[3], a = (x - MX) * D / gs + D / 2, b = (y - gy) * D / gs + D / 2; naechster(k, a, b); kruemel(x, y, 16); knusper(1); hops[Math.floor(Math.random() * 3)] = 0.5; if (rest(k) < 0.14) { gegessen = sceneT; freude(); for (let i = 0; i < 14; i++) herzen.push({ x: MX + zuf(-60, 60), y: gy + zuf(-20, 30), v: zuf(16, 40), t: -i * 0.06, c: i % 2 ? '#e23b4e' : '#ff7aa8' }); } } }
+});
+// beißt immer dort ab, wo noch etwas da ist
+function naechster(k, a, b) { const d = k.bild.getContext('2d').getImageData(0, 0, D, D).data; let best = 1e9, X = a, Y = b; for (let y = 0; y < D; y += 2) for (let x = 0; x < D; x += 2) if (d[(y * D + x) * 4 + 3]) { const q = Math.hypot(x - a, y - b); if (q < best) { best = q; X = x; Y = y; } } beissen(k, X, Y, 17); }
+const hui = () => rausch('bandpass', 700, 2400, 0.05, 0.22, 1.6);
+addEventListener('pointermove', e => { if (e.isPrimary === false) return; const [x, y] = zuPixel(e);
+  if (zieht) { zieht.x = x; zieht.y = y - zieht.off; return; } if (!finger) return;
+  if (scene === 'teig' && p < 1) rollen(finger.hx + x - finger.x, finger.hy + y - finger.y);
+  else if (scene === 'deko' && finger.q && !wechsel) { const q = aufKeks(x, y), L = Math.hypot(q[0] - finger.q[0], q[1] - finger.q[1]); if (verzieren(...finger.q, ...q) && werkzeug !== 6) { reiben(Math.min(200, 60 + L * 12)); malT = 0.1; } finger.q = q; } });
+const hoch = () => { if (zieht) { const z = zieht; zieht = null; const getippt = Math.hypot(z.x - z.x0, z.y + z.off - z.y0) < 8; if (getippt) stechen(z.form, MX, MY); else if (drauf(z.x, z.y)) stechen(z.form, z.x, z.y); } finger = null; reiben(0); entsperren(); };
+addEventListener('pointerup', e => { if (e.isPrimary !== false) hoch(); }); addEventListener('pointercancel', () => { zieht = null; finger = null; reiben(0); });
+for (const n of ['touchstart', 'touchmove', 'gesturestart', 'contextmenu']) addEventListener(n, e => e.preventDefault(), { passive: false });
+addEventListener('touchend', () => entsperren());
+addEventListener('keydown', e => { if (['Space', 'Enter'].includes(e.code) && scene === 'start') { entsperren(); los(); spieleLied(); } });
+addEventListener('resize', resize);
+let last = performance.now();
+function frame(now) { const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now; time += dt; sceneT += dt; schritt(dt); zeichne(); requestAnimationFrame(frame); }
+resize(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
